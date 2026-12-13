@@ -1,0 +1,31 @@
+name: Test HushivoWG
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go test -race ./profile ./internal/framing ./conn ./device ./cmd/hushivowg-probe
+      - run: go test -run '^$' -bench Hushivo -benchmem ./conn
+
+  mobile:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: mobile/go.mod
+          cache-dependency-path: mobile/go.sum
+      - run: go test -C mobile -race -mod=readonly .
+      - run: GOOS=android GOARCH=arm64 go vet -C mobile .
+      - run: GOOS=android GOARCH=arm64 go test -C mobile -mod=readonly -c -o /dev/null .

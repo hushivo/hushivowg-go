@@ -1,8 +1,28 @@
-# Go Implementation of [WireGuard](https://www.wireguard.com/)
+# HushivoWG
 
-This is an implementation of WireGuard in Go.
+HushivoWG extends [wireguard-go](https://git.zx2c4.com/wireguard-go/) with
+optional v1 UDP framing. Both endpoints must use the same wire format.
 
-## Usage
+## HushivoWG v1 profiles
+
+On non-Windows systems, set the UDP payload budget to enable v1. For example,
+
+```sh
+HUSHIVOWG_UDP_BUDGET=1394 HUSHIVOWG_MTU=1360 ./wireguard-go -f wg0
+```
+
+Omit both variables for plain WireGuard. With only the budget set, the MTU
+defaults to the smaller of 1420 and the budget minus 34 bytes. Setting only
+the MTU is an error. Configure server peer keepalive through WireGuard UAPI.
+
+Android and the operator probe accept the flat JSON fields `mtu`, `udpBudget`
+and `persistentKeepalive`. Android requires all three and a matching TUN MTU.
+The probe accepts legacy input without any of the three. Restart the instance
+to change its profile.
+
+See the [operator guide](docs/using-profiles.md) for setup, verification, troubleshooting and rollback.
+
+## Plain WireGuard usage
 
 Most Linux kernel WireGuard users are used to adding an interface with `ip link add wg0 type wireguard`. With wireguard-go, instead simply run:
 
@@ -26,7 +46,7 @@ To run with more logging you may set the environment variable `LOG_LEVEL=debug`.
 
 ### Linux
 
-This will run on Linux; however you should instead use the kernel module, which is faster and better integrated into the OS. See the [installation page](https://www.wireguard.com/install/) for instructions.
+Use the userspace binary built from this repository for HushivoWG v1. The standard Linux WireGuard kernel module supports plain WireGuard only.
 
 ### macOS
 
@@ -46,13 +66,16 @@ This will run on OpenBSD. It does not yet support sticky sockets. Fwmark is mapp
 
 ## Building
 
-This requires an installation of the latest version of [Go](https://go.dev/).
+From the root of this checkout, use the Go version declared in [go.mod](go.mod)
+or a compatible newer toolchain.
 
+```sh
+go build -o wireguard-go .
+go build -o hushivowg-probe ./cmd/hushivowg-probe
 ```
-$ git clone https://git.zx2c4.com/wireguard-go
-$ cd wireguard-go
-$ make
-```
+
+Android uses a [separate Go module](mobile/go.mod). See the
+[Android integration guide](docs/using-profiles.md#android-integration).
 
 ## License
 

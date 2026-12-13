@@ -4,6 +4,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -20,6 +21,7 @@ import (
 
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
+	"golang.zx2c4.com/wireguard/profile"
 	"golang.zx2c4.com/wireguard/tun/netstack"
 )
 
@@ -86,15 +88,41 @@ func get(ctx context.Context, client *http.Client, url string) ([]byte, error) {
 	}
 	return io.ReadAll(io.LimitReader(response.Body, 4096))
 }
-func run() (result, error) {
-	var cfg configuration
-	decoder := json.NewDecoder(io.LimitReader(os.Stdin, 8192))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
-		return result{}, errors.New("INVALID_PROBE_INPUT")
+
+func readConfiguration(r io.Reader) (configuration, profile.Client, error) {
+	const maxInput = 8192
+	invalid := errors.New("INVALID_PROBE_INPUT")
+	data, err := io.ReadAll(io.LimitReader(r, maxInput+1))
+	if err != nil || len(data) > maxInput {
+		return configuration{}, profile.Client{}, invalid
 	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return result{}, errors.New("INVALID_PROBE_INPUT")
+	var input *struct {
+		configuration
+		profile.Fields
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&input) != nil || input == nil || decoder.Decode(new(any)) != io.EOF {
+		return configuration{}, profile.Client{}, invalid
+	}
+	if input.Fields.Absent() {
+		legacy := profile.Client{
+			Link:                profile.Link{MTU: 1360, UDPBudget: 1394},
+			PersistentKeepalive: 25,
+		}
+		return input.configuration, legacy, nil
+	}
+	client, err := input.Fields.Resolve()
+	if err != nil {
+		return configuration{}, profile.Client{}, invalid
+	}
+	return input.configuration, client, nil
+}
+
+func run() (result, error) {
+	cfg, settings, err := readConfiguration(os.Stdin)
+	if err != nil {
+		return result{}, err
 	}
 	private, err := keyHex(cfg.PrivateKey)
 	if err != nil {
@@ -117,18 +145,18 @@ func run() (result, error) {
 	if err != nil || !expected.Is4() {
 		return result{}, errors.New("INVALID_EXPECTED_EXIT")
 	}
-	tun, tnet, err := netstack.CreateNetTUN([]netip.Addr{address}, []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("9.9.9.9")}, 1360)
+	tun, tnet, err := netstack.CreateNetTUN([]netip.Addr{address}, []netip.Addr{netip.MustParseAddr("1.1.1.1"), netip.MustParseAddr("9.9.9.9")}, settings.MTU)
 	if err != nil {
 		return result{}, errors.New("PROBE_NETSTACK_FAILED")
 	}
-	bind, err := conn.NewHushivoBind(conn.NewDefaultBind(), 1394)
+	bind, err := conn.NewHushivoBind(conn.NewDefaultBind(), settings.UDPBudget)
 	if err != nil {
 		tun.Close()
 		return result{}, errors.New("PROBE_FRAMING_FAILED")
 	}
 	dev := device.NewDevice(tun, bind, device.NewLogger(device.LogLevelSilent, ""))
 	defer dev.Close()
-	ipc := "private_key=" + private + "\npublic_key=" + public + "\nendpoint=" + net.JoinHostPort(host.String(), strconv.Itoa(int(cfg.Port))) + "\nallowed_ip=0.0.0.0/0\npersistent_keepalive_interval=25\n"
+	ipc := "private_key=" + private + "\npublic_key=" + public + "\nendpoint=" + net.JoinHostPort(host.String(), strconv.Itoa(int(cfg.Port))) + "\nallowed_ip=0.0.0.0/0\n" + settings.KeepaliveLine()
 	if dev.IpcSet(ipc) != nil || dev.Up() != nil {
 		return result{}, errors.New("PROBE_DEVICE_FAILED")
 	}

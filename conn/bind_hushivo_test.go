@@ -52,3 +52,32 @@ func TestHushivoBindBatch(t *testing.T) {
 		t.Fatalf("unexpected receive result: n=%d sizes=%v packets=%x error=%v", n, sizes, packets, err)
 	}
 }
+
+func BenchmarkHushivoBatch(b *testing.B) {
+	bind, err := NewHushivoBind(new(framingTestBind), 1394)
+	if err != nil {
+		b.Fatal(err)
+	}
+	rx, _, err := bind.Open(0)
+	if err != nil {
+		b.Fatal(err)
+	}
+	packets := [][]byte{make([]byte, 1392), make([]byte, 1392)}
+	sizes := make([]int, 2)
+	b.Run("send", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if err := bind.Send(packets, nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+	b.Run("receive", func(b *testing.B) {
+		b.ReportAllocs()
+		for i := 0; i < b.N; i++ {
+			if _, err := rx[0](packets, sizes, nil); err != nil {
+				b.Fatal(err)
+			}
+		}
+	})
+}

@@ -17,7 +17,6 @@ import (
 	"golang.org/x/sys/unix"
 	"golang.zx2c4.com/wireguard/conn"
 	"golang.zx2c4.com/wireguard/device"
-	"golang.zx2c4.com/wireguard/internal/framing"
 	"golang.zx2c4.com/wireguard/ipc"
 	"golang.zx2c4.com/wireguard/tun"
 )
@@ -112,20 +111,18 @@ func main() {
 
 	bind := conn.NewDefaultBind()
 	mtu := device.DefaultMTU
-	if configuredBudget := os.Getenv("HUSHIVOWG_UDP_BUDGET"); configuredBudget != "" {
-		budget, err := strconv.Atoi(configuredBudget)
-		const overhead = device.MessageTransportSize + framing.V1HeaderSize
-		const minimumBudget = 1280 + overhead
-		if err != nil || budget < minimumBudget || budget > framing.MaxPayload {
-			fmt.Fprintf(os.Stderr, "HUSHIVOWG_UDP_BUDGET must be between %d and %d\n", minimumBudget, framing.MaxPayload)
-			os.Exit(ExitSetupFailed)
-		}
-		bind, err = conn.NewHushivoBind(bind, budget)
+	link, err := serverLink(os.Getenv("HUSHIVOWG_UDP_BUDGET"), os.Getenv("HUSHIVOWG_MTU"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(ExitSetupFailed)
+	}
+	if link != nil {
+		bind, err = conn.NewHushivoBind(bind, link.UDPBudget)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(ExitSetupFailed)
 		}
-		mtu = min(mtu, budget-overhead)
+		mtu = link.MTU
 	}
 
 	// open TUN device (or use supplied fd)

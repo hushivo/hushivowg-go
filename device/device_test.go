@@ -156,10 +156,17 @@ func genTestPair(tb testing.TB, realSocket bool) (pair testPair) {
 	} else {
 		binds = bindtest.NewChannelBinds()
 	}
-	return genTestPairWithBinds(tb, binds)
+	return genTestPairWithBinds(tb, binds, tuntest.DefaultMTU)
 }
 
-func genTestPairWithBinds(tb testing.TB, binds [2]conn.Bind) (pair testPair) {
+type testMTUTun struct {
+	tun.Device
+	mtu int
+}
+
+func (d testMTUTun) MTU() (int, error) { return d.mtu, nil }
+
+func genTestPairWithBinds(tb testing.TB, binds [2]conn.Bind, mtu int) (pair testPair) {
 	tb.Helper()
 	cfg, endpointCfg := genConfigs(tb)
 	// Bring up a ChannelTun for each config.
@@ -171,7 +178,7 @@ func genTestPairWithBinds(tb testing.TB, binds [2]conn.Bind) (pair testPair) {
 		if _, ok := tb.(*testing.B); ok && !testing.Verbose() {
 			level = LogLevelError
 		}
-		p.dev = NewDevice(p.tun.TUN(), binds[i], NewLogger(level, fmt.Sprintf("dev%d: ", i)))
+		p.dev = NewDevice(testMTUTun{p.tun.TUN(), mtu}, binds[i], NewLogger(level, fmt.Sprintf("dev%d: ", i)))
 		if err := p.dev.IpcSet(cfg[i]); err != nil {
 			tb.Errorf("failed to configure device %d: %v", i, err)
 			p.dev.Close()
@@ -197,29 +204,40 @@ func genTestPairWithBinds(tb testing.TB, binds [2]conn.Bind) (pair testPair) {
 	return
 }
 
-func testHushivoTwoDevicePing(t *testing.T, binds [2]conn.Bind) {
+func testHushivoTwoDevicePing(t *testing.T, newBinds func() [2]conn.Bind) {
 	t.Helper()
-	for i, bind := range binds {
-		wrapped, err := conn.NewHushivoBind(bind, 1452)
-		if err != nil {
-			t.Fatal(err)
-		}
-		binds[i] = wrapped
+	for _, tc := range []struct{ mtu, budget int }{{1360, 1394}, {1280, 1314}, {1418, 1452}} {
+		t.Run(fmt.Sprintf("budget-%d", tc.budget), func(t *testing.T) {
+			t.Parallel()
+			binds := newBinds()
+			for i, bind := range binds {
+				wrapped, err := conn.NewHushivoBind(bind, tc.budget)
+				if err != nil {
+					t.Fatal(err)
+				}
+				binds[i] = wrapped
+			}
+			pair := genTestPairWithBinds(t, binds, tc.mtu)
+			if t.Failed() {
+				t.FailNow()
+			}
+			pair.Send(t, Ping, nil)
+			pair.Send(t, Pong, nil)
+			for _, bind := range binds {
+				if err := bind.Send([][]byte{make([]byte, tc.budget-1)}, nil); err == nil {
+					t.Fatal("oversized message accepted")
+				}
+			}
+		})
 	}
-	pair := genTestPairWithBinds(t, binds)
-	if t.Failed() {
-		t.FailNow()
-	}
-	pair.Send(t, Ping, nil)
-	pair.Send(t, Pong, nil)
 }
 
 func TestHushivoTwoDevicePing(t *testing.T) {
-	testHushivoTwoDevicePing(t, bindtest.NewChannelBinds())
+	testHushivoTwoDevicePing(t, bindtest.NewChannelBinds)
 }
 
 func TestHushivoTwoDevicePingUDP(t *testing.T) {
-	testHushivoTwoDevicePing(t, [2]conn.Bind{conn.NewDefaultBind(), conn.NewDefaultBind()})
+	testHushivoTwoDevicePing(t, func() [2]conn.Bind { return [2]conn.Bind{conn.NewDefaultBind(), conn.NewDefaultBind()} })
 }
 
 func TestTwoDevicePing(t *testing.T) {
